@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>YouTube 下载</title>
+<link rel="stylesheet" href="../kit/ui/kit.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="kit">
+<header class="kit-header">
+  <div class="kit-brand">
+    <img src="../icon.png" alt="">
+    <div>
+      <h1 data-kit-text="title">YouTube 下载</h1>
+      <p><span data-kit-text="version"></span> · 视频 / Shorts / 播放列表 / 频道</p>
+    </div>
+  </div>
+  <nav class="kit-tabs">
+    <button class="kit-tab active" data-view="parse">解析下载</button>
+    <button class="kit-tab" data-view="jobs">任务 <span class="kit-count kit-hidden" id="job-count"></span></button>
+    <button class="kit-tab" data-view="history">历史</button>
+    <button class="kit-tab" data-view="settings">设置</button>
+  </nav>
+  <div class="kit-header-actions">
+    <span class="kit-badge" id="whoami" title="">登录状态读取中…</span>
+    <button class="kit-btn sm ghost" data-kit="open-dir">打开下载目录</button>
+  </div>
+</header>
+
+<main class="kit-main">
+  <section class="kit-view active" id="view-parse">
+    <div class="kit-stack">
+      <div class="kit-banner warn tun-notice" id="tun-notice">
+        <span class="tun-notice-icon" aria-hidden="true">⚠️</span>
+        <div class="kit-grow">
+          <strong class="tun-notice-title">下载 YouTube 需要先打开代理软件的「TUN 模式」或「虚拟网卡模式」</strong>
+          <div class="tun-notice-body">
+            解析和下载由独立的 yt-dlp 进程完成，不跟着浏览器走代理：只开「系统代理」、或只让浏览器单独走代理时，
+            会一直提示解析超时、连接不上。请在 Clash / 影梭 / v2rayN 等代理软件里打开
+            <b>TUN 模式</b>（也叫「虚拟网卡」「增强模式」「全局路由」），确认生效后再点「解析」。
+            代理软件没有 TUN 模式时，也可以在「设置 → 代理」里填本地代理地址（如 http://127.0.0.1:7890）。
+          </div>
+        </div>
+      </div>
+
+      <div class="kit-card">
+        <div class="kit-card-body kit-hero">
+          <textarea id="input" class="kit-textarea" rows="3" spellcheck="false"
+            placeholder="粘贴 YouTube 链接、视频 id 或 @频道名，可以一次粘贴多条（每行一个）。&#10;支持：普通视频、Shorts、直播回放、播放列表、频道（视频 / Shorts / 直播回放）、youtu.be 短链接"></textarea>
+          <div class="kit-row">
+            <button class="kit-btn primary" id="btn-parse">解析</button>
+            <button class="kit-btn" id="btn-paste">粘贴剪贴板</button>
+            <button class="kit-btn ghost" id="btn-clear">清空结果</button>
+            <span class="kit-spacer"></span>
+            <span class="kit-muted" id="parse-status"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="kit-banner info kit-hidden" id="clip-banner">
+        <span class="kit-grow" id="clip-text"></span>
+        <button class="kit-btn sm primary" id="clip-parse">解析</button>
+        <button class="kit-btn sm ghost" id="clip-ignore">忽略</button>
+      </div>
+
+      <div class="kit-card">
+        <div class="kit-card-body">
+          <div class="options">
+            <label class="opt" title="YouTube 的 1080p 以上只有 VP9 / AV1 编码；选「兼容优先」时没有 H.264 的画质会自动改用其他编码">编码
+              <select class="kit-select" data-setting="codec">
+                <option value="avc">兼容优先（H.264）</option>
+                <option value="best">画质优先（VP9 / AV1）</option>
+              </select>
+            </label>
+            <label class="opt" title="选「仅音频」下载时用的格式">音频格式
+              <select class="kit-select" data-setting="audioFormat">
+                <option value="mp3">MP3（192k）</option>
+                <option value="m4a">M4A（原始音质）</option>
+              </select>
+            </label>
+            <label class="opt" title="有多语言音轨的视频（配音版）优先选这个语言，没有时用默认音轨">音轨
+              <select class="kit-select" data-setting="audioLang" id="opt-audio-lang"></select>
+            </label>
+            <span class="opt-sep"></span>
+            <label class="kit-check" title="字幕语言在设置里改"><input type="checkbox" data-setting="subtitles"> 字幕</label>
+            <label class="kit-check"><input type="checkbox" data-setting="saveCover"> 封面</label>
+            <label class="kit-check" title="打开后，播放列表和频道里的每个视频会再解析一次，读出它真实可用的分辨率（长列表会比较慢）；关闭时只能选「默认（最高档位）」"><input type="checkbox" data-setting="parseQualities"> 解析视频清晰度</label>
+          </div>
+          <div class="kit-muted small quality-login-hint kit-hidden" id="quality-login-hint">
+            未登录时 YouTube 常常只给较低的画质（常见 360p / 720p）。想要最高画质（1080p、4K），请先在右上角「登录状态」里登录，
+            或导入 cookies.txt，然后重新解析。
+          </div>
+          <div class="kit-muted small quality-note">
+            选择「默认（最高画质·含声音）」或 1080p / 2K / 4K / 8K 等高画质档位时，会自动同时下载画面与最佳音轨，并由 FFmpeg 自动合并为带声音的完整视频，无需手动下载音频或合成（缺少 FFmpeg 时会自动安装）。
+            MP4 封装自动优先通用 AAC 音轨，确保各播放器都有声音；要指定档位可直接在行内下拉选择。
+          </div>
+          <hr class="kit-divider">
+          <div id="account"></div>
+          <div class="kit-muted small login-tip kit-hidden" id="login-tip">
+            已适配标准桌面浏览器标识登录 Google；若因账号风控仍提示“此浏览器或应用可能不安全”，可在 Chrome/Edge 登录 YouTube 后用 cookies.txt 扩展导出，再点「导入 cookies.txt」。
+          </div>
+        </div>
+      </div>
+
+      <div id="errors"></div>
+      <div id="results" class="kit-stack"></div>
+
+      <div class="kit-empty" id="parse-empty">
+        <div class="kit-empty-icon">▶️</div>
+        <div class="kit-empty-title">粘贴链接后点「解析」</div>
+        <div class="support-list">
+          <span class="kit-chip">视频 watch / youtu.be</span>
+          <span class="kit-chip">Shorts</span>
+          <span class="kit-chip">直播回放</span>
+          <span class="kit-chip">播放列表</span>
+          <span class="kit-chip">频道 @名称 / channel</span>
+          <span class="kit-chip">视频 id</span>
+        </div>
+        <div class="kit-muted">公开视频不用登录。遇到年龄限制、频道会员或 YouTube 要求“确认你不是机器人”时，在上方登录或导入 cookies.txt 后重试。</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="kit-view" id="view-jobs">
+    <div class="kit-card">
+      <div class="kit-card-header">
+        <h3>下载任务</h3>
+        <span class="kit-sub">高清视频自动合并音轨；失败时自动保留断点缓存，点「重试」可继续下载（取消或完成后自动清理）</span>
+        <span class="kit-spacer"></span>
+        <button class="kit-btn sm ghost" id="btn-clear-jobs">清除已结束</button>
+      </div>
+      <div class="kit-card-body flush" id="jobs"></div>
+    </div>
+  </section>
+
+  <section class="kit-view" id="view-history">
+    <div class="kit-card">
+      <div class="kit-card-body flush" id="history"></div>
+    </div>
+  </section>
+
+  <section class="kit-view" id="view-settings">
+    <div class="kit-stack">
+      <div class="kit-card">
+        <div class="kit-card-header"><h3>保存位置</h3></div>
+        <div class="kit-card-body kit-stack">
+          <div class="kit-row nowrap">
+            <input class="kit-input kit-grow" readonly data-setting="downloadDir" placeholder="默认：客户端为插件分配的下载目录">
+            <button class="kit-btn" data-pick-dir="downloadDir">选择…</button>
+            <button class="kit-btn ghost" id="btn-reset-dir">恢复默认</button>
+          </div>
+          <div class="kit-muted small">当前保存到：<span data-kit-text="download-dir"></span></div>
+          <div class="kit-row">
+            <label class="kit-check"><input type="checkbox" data-setting="listSubdir"> 播放列表和频道单独建一个文件夹</label>
+            <label class="kit-check"><input type="checkbox" data-setting="channelFolder"> 按频道名建子文件夹</label>
+            <label class="kit-check"><input type="checkbox" data-setting="skipDownloaded"> 跳过已经下载过的视频</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="kit-card">
+        <div class="kit-card-header"><h3>下载与解析</h3></div>
+        <div class="kit-card-body">
+          <div class="kit-form">
+            <div class="kit-field">
+              <label>文件命名</label>
+              <select class="kit-select" data-setting="nameStyle">
+                <option value="title">标题</option>
+                <option value="title-id">标题 [视频 id]</option>
+                <option value="date-title">发布日期 标题</option>
+                <option value="channel-title">频道名 - 标题</option>
+              </select>
+              <span class="kit-hint">重名文件不会被覆盖</span>
+            </div>
+            <div class="kit-field">
+              <label>视频封装格式</label>
+              <select class="kit-select" data-setting="container">
+                <option value="mp4">mp4（兼容最好）</option>
+                <option value="mkv">mkv</option>
+              </select>
+              <span class="kit-hint">MP4 自动优先/转换 AAC 兼容音轨保证有声音；画质优先的 VP9 / AV1 视频在极老播放器里可能不认画面</span>
+            </div>
+            <div class="kit-field">
+              <label>同时下载数</label>
+              <input class="kit-input" type="number" min="1" max="5" data-setting="concurrency">
+              <span class="kit-hint">1–5</span>
+            </div>
+            <div class="kit-field">
+              <label>列表最多读取条数</label>
+              <input class="kit-input" type="number" min="20" max="2000" step="10" data-setting="maxListItems">
+              <span class="kit-hint">播放列表和频道一次读取的上限，从最新的开始</span>
+            </div>
+            <div class="kit-field">
+              <label>字幕语言</label>
+              <input class="kit-input" data-setting="subLangs" spellcheck="false" placeholder="zh-Hans,zh-Hant,en">
+              <span class="kit-hint">用逗号分隔，如 zh-Hans,en,ja；保存为 srt</span>
+            </div>
+            <div class="kit-field">
+              <label>限速</label>
+              <input class="kit-input" data-setting="rateLimit" id="opt-rate" spellcheck="false" placeholder="不限速">
+              <span class="kit-hint" id="rate-hint">每个任务的上限，如 800K、2M；留空不限</span>
+            </div>
+            <div class="kit-field">
+              <label>代理</label>
+              <input class="kit-input" data-setting="proxy" id="opt-proxy" spellcheck="false" placeholder="不使用代理">
+              <span class="kit-hint" id="proxy-hint">如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080；留空直连</span>
+              <span class="kit-hint">解析和下载由 yt-dlp 独立进程完成，不会自动使用浏览器或系统代理。能开代理软件的 TUN 模式 / 虚拟网卡模式时优先用那种方式（不用填这里）；否则在这里填本地代理地址。</span>
+            </div>
+          </div>
+          <div class="kit-row" style="margin-top: 14px">
+            <label class="kit-check"><input type="checkbox" data-setting="autoSubs"> 没有人工字幕时下载自动生成的字幕</label>
+            <label class="kit-check"><input type="checkbox" data-setting="watchClipboard"> 切回窗口时识别剪贴板里的 YouTube 链接</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="kit-card">
+        <div class="kit-card-header"><h3>组件</h3><span class="kit-sub">从客户端的组件市场安装：yt-dlp 解析和下载，QuickJS 运行 YouTube 播放器脚本，FFmpeg 合并和转码</span></div>
+        <div class="kit-card-body" id="tools"></div>
+      </div>
+
+      <div class="kit-card">
+        <div class="kit-card-header"><h3>说明</h3></div>
+        <div class="kit-card-body kit-muted about">
+          <p>网络：YouTube 需要全局代理。解析和下载用的是独立的 yt-dlp 进程，只开「系统代理」或只让浏览器走代理不会生效，请开启代理软件的 TUN 模式 / 虚拟网卡模式，或在「设置 → 代理」里填上本地代理地址后再解析。</p>
+          <p>未登录时 YouTube 常常只给 360p / 720p。想要最高画质（1080p、4K）请先在右上角「登录状态」里登录或导入 cookies.txt，再重新解析。</p>
+          <p>年龄限制、频道会员、私享视频需要登录账号本身有观看权限；受 DRM 保护的内容（如付费电影）不支持，插件不做任何绕过。登录信息只保存在本插件自己的会话里，下载时写成临时文件交给 yt-dlp，用完即删。</p>
+          <p>下载的内容仅供个人学习与备份，请尊重创作者版权，不要二次传播或用于商业用途。</p>
+          <p>第三方组件：yt-dlp（Unlicense）、QuickJS-ng（MIT）、FFmpeg（LGPL / GPL），由组件市场单独下载，插件以独立程序的方式调用。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="kit-footer">
+  <span>保存到：</span><span class="kit-ellipsis footer-dir" data-kit-text="download-dir"></span>
+  <span class="kit-spacer"></span>
+  <span>仅供个人学习与备份</span>
+</footer>
+
+<script src="../kit/ui/kit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
