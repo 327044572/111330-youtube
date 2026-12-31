@@ -1,8 +1,8 @@
 {
   "id": "com.111330.youtube",
   "name": "YouTube 下载",
-  "version": "1.3.13",
-  "description": "YouTube 视频下载：支持普通视频、Shorts、直播回放、播放列表和频道批量下载；默认最高画质（1080p/2K/4K/8K）自动下载并由 FFmpeg 合并音轨，无需手动合成，可按需解析每个视频的真实档位并单独选择，可选编码、音频语言、字幕、封面和仅音频（MP3/M4A）；公开视频免登录，也可插件内登录或导入 cookies.txt。解析和下载由组件市场的 yt-dlp、QuickJS、FFmpeg 完成。",
+  "version": "1.3.14",
+  "description": "YouTube 视频下载：支持普通视频、Shorts、直播回放、播放列表和频道批量下载；支持插件内置浏览页一键批量提取并复制当前页视频与 Shorts 链接并填入批量下载；默认最高画质（1080p/2K/4K/8K）自动下载并由 FFmpeg 合并音轨，无需手动合成，可按需解析每个视频的真实档位并单独选择，可选编码、音频语言、字幕、封面和仅音频（MP3/M4A）；公开视频免登录，也可插件内登录或导入 cookies.txt。解析和下载由组件市场的 yt-dlp、QuickJS、FFmpeg 完成。",
   "author": "111330.com",
   "homepage": "https://111330.com",
   "icon": "icon.png",

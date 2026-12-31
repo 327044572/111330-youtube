@@ -22,10 +22,13 @@
     lastClip: '',
     ignoredClip: '',
     lastSummary: '',
+    lastWebLinks: [],
+    lastWebText: '',
     qualityRows: new Set(),
     jobs: null,
     history: null,
-    settingsCtl: null
+    settingsCtl: null,
+    showView: null
   };
 
   // ---------------- 小工具 ----------------
@@ -517,12 +520,69 @@
     $('#rate-hint').classList.toggle('bad', !r.rateLimit);
   }
 
+  function openWeb(url, button) {
+    return busy(button || null, () => invoke('web.open', { url: url || '' }));
+  }
+
+  function fillExtractedLinks(links, replace) {
+    const list = Array.isArray(links) ? links.filter(Boolean) : [];
+    if (!list.length) return 0;
+    const input = $('#input');
+    const prev = replace ? [] : String(input.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const merged = Array.from(new Set(prev.concat(list)));
+    input.value = merged.join('\n');
+    return list.length;
+  }
+
+  function showWebExtractBanner(data) {
+    const links = Array.isArray(data && data.links) ? data.links : [];
+    state.lastWebLinks = links;
+    state.lastWebText = links.join('\n');
+    const banner = $('#web-extract-banner');
+    if (!links.length) {
+      banner.classList.add('kit-hidden');
+      return;
+    }
+    const label = data && data.copied ? '已从 YouTube 浏览页提取并复制' : '已从 YouTube 浏览页提取';
+    $('#web-extract-text').textContent = `${label} ${links.length} 条去重视频 / Shorts 链接（可直接粘贴，或点右侧「填入批量下载」）`;
+    banner.classList.remove('kit-hidden');
+  }
+
+  function pickBrowseStartUrl() {
+    const raw = String(($('#input') && $('#input').value) || '').trim();
+    const firstLine = raw.split(/\r?\n/).map((s) => s.trim()).find((s) => LINK_HINT.test(s));
+    if (!firstLine) return '';
+    const m = firstLine.match(/https?:\/\/[^\s"'<>]+/i);
+    return m ? m[0] : '';
+  }
+
+  async function extractFromWeb(button) {
+    const status = await invoke('web.status');
+    if (!status || !status.open) {
+      await openWeb(pickBrowseStartUrl(), button);
+      toast('已打开 YouTube 内置浏览页：打开搜索/频道/播放列表页后，点击右下角「批量提取并复制本页视频链接」或再次点此按钮即可提取', 'ok', 4200);
+      return;
+    }
+    const res = await busy(button || null, () => invoke('web.extract', { mode: 'copy' }));
+    if (!res) return;
+    if (!res.open) {
+      await openWeb(pickBrowseStartUrl(), button);
+      return;
+    }
+    if (!res.count) {
+      toast('当前 YouTube 浏览页未检测到视频或 Shorts 链接，请先进入搜索页、频道页或播放列表页后再试', 'warn', 3800);
+      return;
+    }
+    showWebExtractBanner(res);
+    toast(`已提取并复制 ${res.count} 条 YouTube 视频链接到剪贴板`, 'ok');
+  }
+
   // ---------------- 启动 ----------------
 
   async function main() {
     fillSelect($('#opt-audio-lang'), AUDIO_LANGS);
     await Kit.init();
-    Kit.tabs(document, (view) => {
+    state.showView = Kit.tabs(document, (view) => {
       if (view === 'history' && state.history) state.history.refresh().catch(() => {});
       if (view === 'settings') validateSoon();
     });
@@ -557,6 +617,15 @@
     on('job', (job) => {
       if (job && job.state === 'done') refreshMarksSoon();
     });
+    on('web-links-extracted', (data) => {
+      if (!data || !data.count) return;
+      showWebExtractBanner(data);
+      if (data.mode === 'fill') {
+        fillExtractedLinks(data.links, false);
+        if (state.showView) state.showView('parse');
+        toast(`已复制并填入 ${data.count} 条 YouTube 视频链接到批量框，点击「解析」即可下载`, 'ok', 3600);
+      }
+    });
 
     await Kit.mountAccountPicker($('#account'));
     state.jobs = await Kit.mountJobs($('#jobs'), {
@@ -589,6 +658,27 @@
       renderResults();
       setStatus('');
     });
+    $('#btn-web-open').addEventListener('click', (e) => openWeb(pickBrowseStartUrl(), e.currentTarget));
+    $('#btn-web-extract').addEventListener('click', (e) => extractFromWeb(e.currentTarget));
+    $('#web-extract-fill').addEventListener('click', () => {
+      const n = fillExtractedLinks(state.lastWebLinks, false);
+      if (n) toast(`已将 ${n} 条链接填入批量解析框`, 'ok');
+    });
+    $('#web-extract-parse').addEventListener('click', () => {
+      const n = fillExtractedLinks(state.lastWebLinks, true);
+      $('#web-extract-banner').classList.add('kit-hidden');
+      if (n) parse();
+    });
+    $('#web-extract-copy').addEventListener('click', async () => {
+      if (!state.lastWebText) return;
+      try {
+        await invoke('kit:clipboard.write', { text: state.lastWebText });
+        toast(`已重新复制 ${state.lastWebLinks.length} 条链接`, 'ok');
+      } catch (err) {
+        handleError(err);
+      }
+    });
+    $('#web-extract-close').addEventListener('click', () => $('#web-extract-banner').classList.add('kit-hidden'));
     $('#btn-clear-jobs').addEventListener('click', () => busy(null, () => state.jobs.clearFinished()));
     $('#btn-reset-dir').addEventListener('click', () => busy(null, () => state.settingsCtl.save({ downloadDir: '' })));
     $('#clip-parse').addEventListener('click', () => {

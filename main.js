@@ -47,7 +47,191 @@ const VIDEO_TIMEOUT = 90 * 1000;
 const LIST_TIMEOUT = 240 * 1000;
 const LOGIN_COOKIE = /(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID|LOGIN_INFO)=/;
 
-const state = { downloader: null, limiter: null, limiterSize: 0, heights: new Map(), scanGen: 0 };
+const state = {
+  downloader: null,
+  limiter: null,
+  limiterSize: 0,
+  heights: new Map(),
+  scanGen: 0,
+  webWin: null,
+  webTimer: null,
+  webExtracting: false
+};
+
+function getElectron() {
+  try {
+    return require('electron');
+  } catch (e) {
+    return null;
+  }
+}
+
+function stopWebTimer() {
+  if (state.webTimer) {
+    clearTimeout(state.webTimer);
+    state.webTimer = null;
+  }
+}
+
+async function applyWebProxy(app, partition, elec) {
+  if (!partition || !elec || !elec.session || typeof elec.session.fromPartition !== 'function') return;
+  const raw = String((app && app.settings && app.settings.get('proxy')) || '').trim();
+  const norm = raw ? ytdlp.normalizeProxy(raw) : '';
+  const conf = norm
+    ? {
+        mode: 'fixed_servers',
+        proxyRules: norm.replace(/^socks5h:/i, 'socks5:').replace(/^socks4a:/i, 'socks4:'),
+        proxyBypassRules: '<local>'
+      }
+    : { mode: 'system' };
+  try {
+    await elec.session.fromPartition(partition).setProxy(conf);
+  } catch (e) { /* 代理配置失败时不影响浏览窗口打开 */ }
+}
+
+async function setWebToolbarStatus(win, text, tone) {
+  if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+  try {
+    await win.webContents.executeJavaScript(yt.webToolbarStatusScript(text, tone), false);
+  } catch (e) { /* 页面正在跳转 */ }
+}
+
+/** 从已打开的 YouTube 内置浏览窗口提取当前页全部去重 watch?v / shorts 链接并复制到剪贴板（#26） */
+async function extractWebLinks(app, payload, deps) {
+  const p = payload || {};
+  const d = deps || {};
+  const mode = p.mode === 'fill' ? 'fill' : 'copy';
+  const win = d.win || state.webWin;
+  const elec = d.electron || getElectron();
+  if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) {
+    return { open: false, count: 0, links: [], items: [], text: '', copied: false, mode };
+  }
+  if (state.webExtracting) {
+    return { open: true, busy: true, count: 0, links: [], items: [], text: '', copied: false, mode };
+  }
+  state.webExtracting = true;
+  try {
+    const raw = await win.webContents.executeJavaScript(yt.domLinkCollectorScript(), false);
+    const pageUrl = String((raw && raw.pageUrl) || '');
+    const pageTitle = String((raw && raw.pageTitle) || '');
+    const hrefs = Array.isArray(raw && raw.hrefs) ? raw.hrefs : [];
+    const extracted = yt.extractPageLinksFromHrefs(hrefs, pageUrl);
+    let copied = false;
+    if (extracted.count > 0 && elec && elec.clipboard && typeof elec.clipboard.writeText === 'function') {
+      try {
+        await elec.clipboard.writeText(extracted.text);
+        copied = true;
+      } catch (e) { /* ignore clipboard write error */ }
+    }
+    if (extracted.count > 0) {
+      const tip = mode === 'fill'
+        ? `✅ 已复制并填入 ${extracted.count} 条链接`
+        : `✅ 已复制 ${extracted.count} 条链接到剪贴板`;
+      await setWebToolbarStatus(win, tip, 'ok');
+    } else {
+      await setWebToolbarStatus(win, '当前页未找到视频链接，可先下滑加载再点提取', 'warn');
+    }
+    const result = {
+      open: true,
+      mode,
+      count: extracted.count,
+      links: extracted.links,
+      items: extracted.items,
+      text: extracted.text,
+      copied,
+      pageUrl,
+      pageTitle
+    };
+    if (app && typeof app.emit === 'function') app.emit('web-links-extracted', result);
+    if (mode === 'fill' && extracted.count > 0 && app && app.win && (!app.win.isDestroyed || !app.win.isDestroyed())) {
+      try {
+        if (typeof app.win.isMinimized === 'function' && app.win.isMinimized()) app.win.restore();
+        if (typeof app.win.show === 'function') app.win.show();
+        if (typeof app.win.focus === 'function') app.win.focus();
+      } catch (e) { /* ignore */ }
+    }
+    return result;
+  } catch (err) {
+    await setWebToolbarStatus(win, '提取失败，请等页面加载完成后重试', 'warn');
+    throw util.userError(`提取 YouTube 浏览页视频链接失败：${(err && err.message) || err}`);
+  } finally {
+    state.webExtracting = false;
+  }
+}
+
+/** 打开插件内置 YouTube 浏览窗口（共享插件登录态与代理，内置悬浮批量提取链接工具条，#26） */
+async function openWeb(app, payload, deps) {
+  const elec = (deps && deps.electron) || getElectron();
+  if (!elec || typeof elec.BrowserWindow !== 'function') {
+    throw util.userError('当前运行环境不支持打开内置浏览器窗口');
+  }
+  const rawUrl = String((payload && payload.url) || '').trim();
+  const url = yt.normalizeBrowseUrl(rawUrl);
+  const partition = (app && app.ctx && app.ctx.partition) || undefined;
+  await applyWebProxy(app, partition, elec);
+
+  const win0 = state.webWin;
+  if (win0 && (!win0.isDestroyed || !win0.isDestroyed())) {
+    if (rawUrl) {
+      Promise.resolve().then(() => win0.loadURL(url, { userAgent: (app && app.UA && app.UA.desktop) || undefined })).catch(() => {});
+    }
+    if (typeof win0.show === 'function') win0.show();
+    if (typeof win0.focus === 'function') win0.focus();
+    return { opened: true, reused: true, url };
+  }
+
+  const win = new elec.BrowserWindow({
+    width: 1200,
+    height: 820,
+    title: 'YouTube 内置浏览器（搜索/频道/播放列表页支持一键批量提取视频链接）',
+    autoHideMenuBar: true,
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  state.webWin = win;
+  const wc = win.webContents;
+
+  const tick = async () => {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed()) || state.webWin !== win) return;
+    let r = null;
+    try {
+      r = await wc.executeJavaScript(yt.webToolbarScript(), false);
+    } catch (e) { /* 页面正在跳转 */ }
+    if (!r || (typeof win.isDestroyed === 'function' && win.isDestroyed()) || state.webWin !== win) return;
+    if (r.action && r.action.mode) {
+      await extractWebLinks(app, { mode: r.action.mode }, { win, electron: elec }).catch(() => {});
+    }
+  };
+  const loop = async () => {
+    state.webTimer = null;
+    await tick();
+    if (state.webWin === win && (!win.isDestroyed || !win.isDestroyed())) {
+      state.webTimer = setTimeout(loop, 450);
+    }
+  };
+  if (wc && typeof wc.on === 'function') {
+    for (const ev of ['dom-ready', 'did-navigate-in-page']) {
+      wc.on(ev, () => { tick(); });
+    }
+  }
+  if (typeof win.on === 'function') {
+    win.on('closed', () => {
+      stopWebTimer();
+      if (state.webWin === win) state.webWin = null;
+      if (app && typeof app.emit === 'function') app.emit('web-closed', {});
+    });
+  }
+  Promise.resolve()
+    .then(() => win.loadURL(url, (app && app.UA && app.UA.desktop) ? { userAgent: app.UA.desktop } : undefined))
+    .catch(() => {});
+  stopWebTimer();
+  state.webTimer = setTimeout(loop, 450);
+  return { opened: true, reused: false, url };
+}
 
 /** 仅供自动化测试：用系统临时目录里的 Node 脚本代替 yt-dlp */
 function testRunner() {
@@ -575,8 +759,18 @@ const exported = createApp({
         rateLimit: !String(o.rateLimit || '').trim() || !!ytdlp.normalizeRate(o.rateLimit)
       };
     });
+    app.handle('web.open', (p) => openWeb(app, p));
+    app.handle('web.status', () => ({ open: !!(state.webWin && (!state.webWin.isDestroyed || !state.webWin.isDestroyed())) }));
+    app.handle('web.extract', (p) => extractWebLinks(app, p));
   },
   teardown() {
+    stopWebTimer();
+    if (state.webWin) {
+      try {
+        if (!state.webWin.isDestroyed()) state.webWin.destroy();
+      } catch (e) { /* ignore */ }
+      state.webWin = null;
+    }
     state.scanGen += 1;
     state.heights.clear();
     state.downloader = null;
@@ -585,5 +779,5 @@ const exported = createApp({
   }
 });
 
-exported._test = { clearYtdlpCache, resolveTarget, scanHeights, state };
+exported._test = { clearYtdlpCache, resolveTarget, scanHeights, openWeb, extractWebLinks, state };
 module.exports = exported;
